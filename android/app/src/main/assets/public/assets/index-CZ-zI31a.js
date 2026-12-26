@@ -25550,13 +25550,61 @@ async function evaluatePronunciationAudio(payload) {
 	};
 }
 // src/utils/livePronunciation.ts
+var PhonicsSpeech = registerPlugin("PhonicsSpeech");
+function isNativeSpeechPlatform() {
+	try {
+		return Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android";
+	} catch {
+		return false;
+	}
+}
+function attachNativeSpeechListeners(handlers) {
+	let disposed = false;
+	const handles = [];
+	const register = async () => {
+		const added = await Promise.all([
+			PhonicsSpeech.addListener("speechStart", () => {
+				if (!disposed) handlers.onStart();
+			}),
+			PhonicsSpeech.addListener("speechRms", (data) => {
+				if (!disposed) handlers.onRms(typeof data?.level === "number" ? data.level : 0);
+			}),
+			PhonicsSpeech.addListener("speechPartial", (data) => {
+				if (!disposed && data?.transcript) handlers.onPartial(data.transcript);
+			}),
+			PhonicsSpeech.addListener("speechResult", (data) => {
+				if (!disposed && Array.isArray(data?.alternatives)) handlers.onResult(data.alternatives);
+			}),
+			PhonicsSpeech.addListener("speechError", (data) => {
+				if (!disposed) handlers.onError(data?.error || "unknown");
+			}),
+			PhonicsSpeech.addListener("speechEnd", () => {
+				if (!disposed) handlers.onEnd();
+			})
+		]);
+		if (disposed) added.forEach((h) => void h.remove());
+		else handles.push(...added);
+	};
+	register();
+	return () => {
+		disposed = true;
+		handles.forEach((h) => void h.remove());
+		handles.length = 0;
+	};
+}
+async function startNativeSpeechListening(lang = "en-GB") {
+	await PhonicsSpeech.start({ lang });
+}
+function stopNativeSpeechListening() {
+	PhonicsSpeech.stop().catch(() => {});
+}
 function getSpeechRecognitionConstructor() {
 	if (typeof window === "undefined") return null;
 	const win = window;
 	return win.SpeechRecognition || win.webkitSpeechRecognition || null;
 }
 function isLiveSpeechSupported() {
-	return getSpeechRecognitionConstructor() !== null;
+	return isNativeSpeechPlatform() || getSpeechRecognitionConstructor() !== null;
 }
 function calculateRingIncrement(accuracyPercent, hasClearSpeech) {
 	if (!hasClearSpeech) return 0;
@@ -26019,6 +26067,8 @@ var PracticeModes = ({ initialDay, initialTab, initialSoundId, preferredVoiceNam
 	const [meaningPick, setMeaningPick] = import_react.useState(null);
 	const [wrongMeaningPicks, setWrongMeaningPicks] = import_react.useState([]);
 	const recognitionRef = import_react.useRef(null);
+	const nativeCleanupRef = import_react.useRef(null);
+	const nativeErrorCodeRef = import_react.useRef(null);
 	const mediaRecorderRef = import_react.useRef(null);
 	const mediaStreamRef = import_react.useRef(null);
 	const audioContextRef = import_react.useRef(null);
@@ -26089,6 +26139,11 @@ var PracticeModes = ({ initialDay, initialTab, initialSoundId, preferredVoiceNam
 			restartTimerRef.current = null;
 		}
 		stopAudioMeter();
+		if (nativeCleanupRef.current) {
+			nativeCleanupRef.current();
+			nativeCleanupRef.current = null;
+		}
+		if (isNativeSpeechPlatform()) stopNativeSpeechListening();
 		if (recognitionRef.current) {
 			try {
 				recognitionRef.current.onresult = null;
@@ -26328,6 +26383,11 @@ var PracticeModes = ({ initialDay, initialTab, initialSoundId, preferredVoiceNam
 			restartTimerRef.current = null;
 		}
 		stopAudioMeter();
+		if (nativeCleanupRef.current) {
+			nativeCleanupRef.current();
+			nativeCleanupRef.current = null;
+		}
+		if (isNativeSpeechPlatform()) stopNativeSpeechListening();
 		if (recognitionRef.current) {
 			try {
 				recognitionRef.current.onend = null;
@@ -26339,10 +26399,89 @@ var PracticeModes = ({ initialDay, initialTab, initialSoundId, preferredVoiceNam
 			mediaStreamRef.current.getTracks().forEach((track) => track.stop());
 			mediaStreamRef.current = null;
 		}
+		setAudioLevel(0);
 		setInterimText("");
 		setIsListening(false);
 	};
+	const startNativeContinuousSession = async () => {
+		stopSpeaking();
+		nativeErrorCodeRef.current = null;
+		if (nativeCleanupRef.current) {
+			nativeCleanupRef.current();
+			nativeCleanupRef.current = null;
+		}
+		nativeCleanupRef.current = attachNativeSpeechListeners({
+			onStart: () => {
+				setIsListening(true);
+			},
+			onRms: (level) => {
+				setAudioLevel(level);
+			},
+			onPartial: (transcript) => {
+				setInterimText(transcript);
+			},
+			onResult: (finalAlts) => {
+				const activeWord = targetPronWordRef.current;
+				onRecordPronunciationAttempt();
+				const match = scoreSpokenAttempt(activeWord, finalAlts);
+				setLiveResult(match);
+				setInterimText("");
+				if (applyAttemptGain(activeWord, match.bestHeard || finalAlts[0]?.transcript || "", match.accuracyPercent, Boolean(match.bestHeard)) >= 100) stopLiveListening();
+			},
+			onError: (code) => {
+				nativeErrorCodeRef.current = code;
+				if (code === "no-speech") return;
+				if (code === "not-allowed") {
+					shouldKeepListeningRef.current = false;
+					setMicError("মাইক্রোফোন ব্যবহারের অনুমতি পাওয়া যায়নি। ফোনের Settings → Apps → PHONICS MASTER → Permissions থেকে Microphone চালু করুন।");
+				} else if (code === "service-unavailable") {
+					shouldKeepListeningRef.current = false;
+					setMicError("ফোনে Google Speech Services পাওয়া যায়নি। Play Store থেকে Speech Services by Google চালু/আপডেট করুন অথবা \"AI গভীর যাচাই\" চাপুন।");
+				} else if (code === "network") setMicError("স্পিচ যাচাইয়ের জন্য ইন্টারনেট সংযোগ প্রয়োজন (অথবা Google অফলাইন English (UK) প্যাক ডাউনলোড করুন)।");
+				else if (code === "busy" || code === "client") return;
+				else setMicError("লাইভ শোনায় সামান্য সমস্যা হয়েছে — আবার বলুন অথবা \"AI গভীর যাচাই\" চাপুন।");
+			},
+			onEnd: () => {
+				setAudioLevel(0);
+				const lastError = nativeErrorCodeRef.current;
+				nativeErrorCodeRef.current = null;
+				const activeSoundId = currentSoundIdRef.current;
+				const fillNow = Math.max(ringProgressRef.current[activeSoundId] ?? 0, getRingFill(activeSoundId));
+				if (shouldKeepListeningRef.current && fillNow < 100 && lastError !== "not-allowed" && lastError !== "service-unavailable") {
+					const delay = lastError === "busy" ? 650 : lastError === "client" ? 450 : 280;
+					if (restartTimerRef.current) clearTimeout(restartTimerRef.current);
+					restartTimerRef.current = setTimeout(() => {
+						if (shouldKeepListeningRef.current) startNativeContinuousSession();
+					}, delay);
+				} else {
+					if (nativeCleanupRef.current) {
+						nativeCleanupRef.current();
+						nativeCleanupRef.current = null;
+					}
+					setInterimText("");
+					setIsListening(false);
+				}
+			}
+		});
+		try {
+			setIsListening(true);
+			await startNativeSpeechListening("en-GB");
+		} catch {
+			if (nativeCleanupRef.current) {
+				nativeCleanupRef.current();
+				nativeCleanupRef.current = null;
+			}
+			shouldKeepListeningRef.current = false;
+			setAudioLevel(0);
+			setIsListening(false);
+			setMicError((prev) => prev || "ফোনের মাইক্রোফোন চালু করা যায়নি। অনুমতি দিয়ে আবার চেষ্টা করুন।");
+		}
+	};
 	const startContinuousLiveSession = () => {
+		if (isNativeSpeechPlatform()) {
+			startNativeContinuousSession();
+			return;
+		}
 		const SpeechRecCtor = getSpeechRecognitionConstructor();
 		if (!SpeechRecCtor) return;
 		const recognition = new SpeechRecCtor();
@@ -26425,7 +26564,7 @@ var PracticeModes = ({ initialDay, initialTab, initialSoundId, preferredVoiceNam
 			stopLiveListening();
 			return;
 		}
-		if (!getSpeechRecognitionConstructor()) {
+		if (!isNativeSpeechPlatform() && !getSpeechRecognitionConstructor()) {
 			await handleToggleAiDeepCheck();
 			return;
 		}
@@ -28981,11 +29120,11 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 };
 var __vitePreloadThunk = (factory, deps, importerUrl) => __vitePreload(factory, deps, importerUrl).then((thunk) => thunk?.());
 // node_modules/@capacitor/app/dist/esm/index.js
-var App$1 = registerPlugin("App", { web: () => __vitePreloadThunk(() => import("./web-D8AA47ri.js").then((m) => () => new m.AppWeb()), []) });
+var App$1 = registerPlugin("App", { web: () => __vitePreloadThunk(() => import("./web-CnSri7wd.js").then((m) => () => new m.AppWeb()), []) });
 // node_modules/@capacitor/network/dist/esm/index.js
-var Network = registerPlugin("Network", { web: () => __vitePreloadThunk(() => import("./web-BchfVZSx.js").then((m) => () => new m.NetworkWeb()), []) });
+var Network = registerPlugin("Network", { web: () => __vitePreloadThunk(() => import("./web-NYVRzPHZ.js").then((m) => () => new m.NetworkWeb()), []) });
 // node_modules/@capacitor/splash-screen/dist/esm/index.js
-var SplashScreen = registerPlugin("SplashScreen", { web: () => __vitePreloadThunk(() => import("./web-tUfOwsFV.js").then((m) => () => new m.SplashScreenWeb()), []) });
+var SplashScreen = registerPlugin("SplashScreen", { web: () => __vitePreloadThunk(() => import("./web-CQIxw_tS.js").then((m) => () => new m.SplashScreenWeb()), []) });
 // node_modules/@capacitor/status-bar/dist/esm/definitions.js
 var Style;
 (function(Style) {

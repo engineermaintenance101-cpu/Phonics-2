@@ -25,14 +25,18 @@ import {
   PronunciationEvaluationResult,
 } from '../utils/audioRecorder';
 import {
+  attachNativeSpeechListeners,
   BrowserSpeechRecognition,
   calculateRingIncrement,
   getSpeechRecognitionConstructor,
   isLiveSpeechSupported,
+  isNativeSpeechPlatform,
   LiveSpeechMatchResult,
   scoreSpokenAttempt,
+  startNativeSpeechListening,
+  stopNativeSpeechListening,
 } from '../utils/livePronunciation';
-import { speakText } from '../utils/speech';
+import { speakText, stopSpeaking } from '../utils/speech';
 import { toBengaliDigits } from '../utils/storage';
 import { AudioControls } from './AudioControls';
 import { PronunciationScanRing } from './PronunciationScanRing';
@@ -125,6 +129,8 @@ export const PracticeModes: React.FC<PracticeModesProps> = ({
   const [wrongMeaningPicks, setWrongMeaningPicks] = useState<string[]>([]);
 
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const nativeCleanupRef = useRef<(() => void) | null>(null);
+  const nativeErrorCodeRef = useRef<string | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
@@ -213,6 +219,13 @@ export const PracticeModes: React.FC<PracticeModesProps> = ({
       restartTimerRef.current = null;
     }
     stopAudioMeter();
+    if (nativeCleanupRef.current) {
+      nativeCleanupRef.current();
+      nativeCleanupRef.current = null;
+    }
+    if (isNativeSpeechPlatform()) {
+      stopNativeSpeechListening();
+    }
     if (recognitionRef.current) {
       try {
         recognitionRef.current.onresult = null;
@@ -511,6 +524,13 @@ export const PracticeModes: React.FC<PracticeModesProps> = ({
       restartTimerRef.current = null;
     }
     stopAudioMeter();
+    if (nativeCleanupRef.current) {
+      nativeCleanupRef.current();
+      nativeCleanupRef.current = null;
+    }
+    if (isNativeSpeechPlatform()) {
+      stopNativeSpeechListening();
+    }
     if (recognitionRef.current) {
       try {
         recognitionRef.current.onend = null;
@@ -524,11 +544,124 @@ export const PracticeModes: React.FC<PracticeModesProps> = ({
       mediaStreamRef.current.getTracks().forEach((track) => track.stop());
       mediaStreamRef.current = null;
     }
+    setAudioLevel(0);
     setInterimText('');
     setIsListening(false);
   };
 
+  const startNativeContinuousSession = async () => {
+    stopSpeaking();
+    nativeErrorCodeRef.current = null;
+
+    if (nativeCleanupRef.current) {
+      nativeCleanupRef.current();
+      nativeCleanupRef.current = null;
+    }
+
+    nativeCleanupRef.current = attachNativeSpeechListeners({
+      onStart: () => {
+        setIsListening(true);
+      },
+      onRms: (level) => {
+        setAudioLevel(level);
+      },
+      onPartial: (transcript) => {
+        setInterimText(transcript);
+      },
+      onResult: (finalAlts) => {
+        const activeWord = targetPronWordRef.current;
+        onRecordPronunciationAttempt();
+        const match = scoreSpokenAttempt(activeWord, finalAlts);
+        setLiveResult(match);
+        setInterimText('');
+
+        const newFill = applyAttemptGain(
+          activeWord,
+          match.bestHeard || finalAlts[0]?.transcript || '',
+          match.accuracyPercent,
+          Boolean(match.bestHeard),
+        );
+
+        if (newFill >= 100) {
+          stopLiveListening();
+        }
+      },
+      onError: (code) => {
+        nativeErrorCodeRef.current = code;
+        if (code === 'no-speech') {
+          return;
+        }
+        if (code === 'not-allowed') {
+          shouldKeepListeningRef.current = false;
+          setMicError('মাইক্রোফোন ব্যবহারের অনুমতি পাওয়া যায়নি। ফোনের Settings → Apps → PHONICS MASTER → Permissions থেকে Microphone চালু করুন।');
+        } else if (code === 'service-unavailable') {
+          shouldKeepListeningRef.current = false;
+          setMicError('ফোনে Google Speech Services পাওয়া যায়নি। Play Store থেকে Speech Services by Google চালু/আপডেট করুন অথবা "AI গভীর যাচাই" চাপুন।');
+        } else if (code === 'network') {
+          setMicError('স্পিচ যাচাইয়ের জন্য ইন্টারনেট সংযোগ প্রয়োজন (অথবা Google অফলাইন English (UK) প্যাক ডাউনলোড করুন)।');
+        } else if (code === 'busy' || code === 'client') {
+          // Silently recover with a short pause on Android SpeechRecognizer busy/client errors
+          return;
+        } else {
+          setMicError('লাইভ শোনায় সামান্য সমস্যা হয়েছে — আবার বলুন অথবা "AI গভীর যাচাই" চাপুন।');
+        }
+      },
+      onEnd: () => {
+        setAudioLevel(0);
+        const lastError = nativeErrorCodeRef.current;
+        nativeErrorCodeRef.current = null;
+        const activeSoundId = currentSoundIdRef.current;
+        const fillNow = Math.max(
+          ringProgressRef.current[activeSoundId] ?? 0,
+          getRingFill(activeSoundId),
+        );
+        if (
+          shouldKeepListeningRef.current &&
+          fillNow < 100 &&
+          lastError !== 'not-allowed' &&
+          lastError !== 'service-unavailable'
+        ) {
+          const delay = lastError === 'busy' ? 650 : lastError === 'client' ? 450 : 280;
+          if (restartTimerRef.current) clearTimeout(restartTimerRef.current);
+          restartTimerRef.current = setTimeout(() => {
+            if (shouldKeepListeningRef.current) {
+              void startNativeContinuousSession();
+            }
+          }, delay);
+        } else {
+          if (nativeCleanupRef.current) {
+            nativeCleanupRef.current();
+            nativeCleanupRef.current = null;
+          }
+          setInterimText('');
+          setIsListening(false);
+        }
+      },
+    });
+
+    try {
+      setIsListening(true);
+      await startNativeSpeechListening('en-GB');
+    } catch {
+      if (nativeCleanupRef.current) {
+        nativeCleanupRef.current();
+        nativeCleanupRef.current = null;
+      }
+      shouldKeepListeningRef.current = false;
+      setAudioLevel(0);
+      setIsListening(false);
+      setMicError((prev) =>
+        prev || 'ফোনের মাইক্রোফোন চালু করা যায়নি। অনুমতি দিয়ে আবার চেষ্টা করুন।',
+      );
+    }
+  };
+
   const startContinuousLiveSession = () => {
+    if (isNativeSpeechPlatform()) {
+      void startNativeContinuousSession();
+      return;
+    }
+
     const SpeechRecCtor = getSpeechRecognitionConstructor();
     if (!SpeechRecCtor) return;
 
@@ -652,9 +785,8 @@ export const PracticeModes: React.FC<PracticeModesProps> = ({
       return;
     }
 
-    // Fallback to server AI audio evaluation if browser lacks SpeechRecognition
-    const SpeechRecCtor = getSpeechRecognitionConstructor();
-    if (!SpeechRecCtor) {
+    // Fallback to server AI audio evaluation if neither native Android speech nor browser SpeechRecognition exists
+    if (!isNativeSpeechPlatform() && !getSpeechRecognitionConstructor()) {
       await handleToggleAiDeepCheck();
       return;
     }

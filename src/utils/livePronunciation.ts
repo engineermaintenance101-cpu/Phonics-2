@@ -1,3 +1,5 @@
+import { Capacitor, PluginListenerHandle, registerPlugin } from '@capacitor/core';
+
 export interface LiveSpeechMatchResult {
   bestHeard: string;
   accuracyPercent: number;
@@ -6,6 +8,108 @@ export interface LiveSpeechMatchResult {
   explanationBn: string;
   isExactHomophone: boolean;
   charDiff: Array<{ char: string; matched: boolean }>;
+}
+
+export interface SpeechAlternative {
+  transcript: string;
+  confidence: number;
+}
+
+interface PhonicsSpeechPlugin {
+  isSupported(): Promise<{ supported: boolean }>;
+  start(options?: { lang?: string }): Promise<{ started: boolean }>;
+  stop(): Promise<void>;
+  addListener(eventName: 'speechStart', listenerFunc: () => void): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'speechRms',
+    listenerFunc: (data: { level: number }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'speechPartial',
+    listenerFunc: (data: { transcript: string }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'speechResult',
+    listenerFunc: (data: { alternatives: SpeechAlternative[] }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'speechError',
+    listenerFunc: (data: { error: string; code?: number }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(eventName: 'speechEnd', listenerFunc: () => void): Promise<PluginListenerHandle>;
+}
+
+const PhonicsSpeech = registerPlugin<PhonicsSpeechPlugin>('PhonicsSpeech');
+
+export function isNativeSpeechPlatform(): boolean {
+  try {
+    return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+  } catch {
+    return false;
+  }
+}
+
+export interface NativeSpeechHandlers {
+  onStart: () => void;
+  onRms: (level: number) => void;
+  onPartial: (transcript: string) => void;
+  onResult: (alternatives: SpeechAlternative[]) => void;
+  onError: (error: string) => void;
+  onEnd: () => void;
+}
+
+export function attachNativeSpeechListeners(handlers: NativeSpeechHandlers): () => void {
+  let disposed = false;
+  const handles: PluginListenerHandle[] = [];
+
+  const register = async () => {
+    const added = await Promise.all([
+      PhonicsSpeech.addListener('speechStart', () => {
+        if (!disposed) handlers.onStart();
+      }),
+      PhonicsSpeech.addListener('speechRms', (data) => {
+        if (!disposed) handlers.onRms(typeof data?.level === 'number' ? data.level : 0);
+      }),
+      PhonicsSpeech.addListener('speechPartial', (data) => {
+        if (!disposed && data?.transcript) handlers.onPartial(data.transcript);
+      }),
+      PhonicsSpeech.addListener('speechResult', (data) => {
+        if (!disposed && Array.isArray(data?.alternatives)) {
+          handlers.onResult(data.alternatives);
+        }
+      }),
+      PhonicsSpeech.addListener('speechError', (data) => {
+        if (!disposed) handlers.onError(data?.error || 'unknown');
+      }),
+      PhonicsSpeech.addListener('speechEnd', () => {
+        if (!disposed) handlers.onEnd();
+      }),
+    ]);
+
+    if (disposed) {
+      added.forEach((h) => void h.remove());
+    } else {
+      handles.push(...added);
+    }
+  };
+
+  void register();
+
+  return () => {
+    disposed = true;
+    handles.forEach((h) => void h.remove());
+    handles.length = 0;
+  };
+}
+
+export async function startNativeSpeechListening(lang = 'en-GB'): Promise<void> {
+  await PhonicsSpeech.start({ lang });
+}
+
+export function stopNativeSpeechListening(): void {
+  void PhonicsSpeech.stop().catch(() => {
+    // Ignore stop errors during teardown
+  });
 }
 
 // Minimal browser SpeechRecognition type declarations (standard across Chrome, Edge, Safari)
@@ -56,7 +160,7 @@ export function getSpeechRecognitionConstructor(): (new () => BrowserSpeechRecog
 }
 
 export function isLiveSpeechSupported(): boolean {
-  return getSpeechRecognitionConstructor() !== null;
+  return isNativeSpeechPlatform() || getSpeechRecognitionConstructor() !== null;
 }
 
 export function calculateRingIncrement(accuracyPercent: number, hasClearSpeech: boolean): number {
