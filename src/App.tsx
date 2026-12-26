@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Moon, Sun } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Moon, Sun, WifiOff } from 'lucide-react';
 import { DailyTestView } from './components/DailyTestView';
 import { Dashboard } from './components/Dashboard';
 import { Day10ExamView } from './components/Day10ExamView';
@@ -7,8 +7,14 @@ import { PracticeModes } from './components/PracticeModes';
 import { ProgressView } from './components/ProgressView';
 import { SoundLessonView } from './components/SoundLessonView';
 import { getPhonemesForDay } from './data/curriculum';
-import { DailyTestRecord, FinalExamResult, UserProgress } from './types/phonics';
+import { DailyTestRecord, FinalExamResult, PracticeModeKey, UserProgress } from './types/phonics';
 import { stopSpeaking } from './utils/speech';
+import {
+  hideSplashScreenSafely,
+  registerBackButtonHandler,
+  subscribeNetworkStatus,
+  syncStatusBarTheme,
+} from './utils/nativeBridge';
 import {
   appendRevisionLog,
   getResumeSoundIdForDay,
@@ -36,14 +42,44 @@ export default function App() {
     );
   });
   const [practiceDay, setPracticeDay] = useState<number | undefined>(undefined);
+  const [practiceInitialTab, setPracticeInitialTab] = useState<PracticeModeKey | undefined>(
+    undefined,
+  );
+  const [practiceInitialSoundId, setPracticeInitialSoundId] = useState<number | undefined>(
+    undefined,
+  );
   const [preferredVoiceName, setPreferredVoiceName] = useState<string | undefined>(undefined);
+  const [isOnline, setIsOnline] = useState<boolean>(true);
+  const viewRef = useRef<ViewMode>('dashboard');
+
+  useEffect(() => {
+    viewRef.current = view;
+  }, [view]);
 
   // Persist progress automatically to localStorage
   useEffect(() => {
     saveProgress(progress);
   }, [progress]);
 
-  // Sync Tailwind dark class on <html>
+  // Native Android lifecycle: hide splash, hardware back button, and network status
+  useEffect(() => {
+    hideSplashScreenSafely();
+    const unsubNetwork = subscribeNetworkStatus(setIsOnline);
+    const unsubBack = registerBackButtonHandler(() => {
+      if (viewRef.current !== 'dashboard') {
+        stopSpeaking();
+        setView('dashboard');
+        return true;
+      }
+      return false;
+    });
+    return () => {
+      unsubNetwork();
+      unsubBack();
+    };
+  }, []);
+
+  // Sync Tailwind dark class on <html> and native Android status bar
   useEffect(() => {
     const root = document.documentElement;
     if (progress.theme === 'dark') {
@@ -51,6 +87,7 @@ export default function App() {
     } else {
       root.classList.remove('dark');
     }
+    syncStatusBarTheme(progress.theme);
   }, [progress.theme]);
 
   // Stop speech when switching major views
@@ -202,15 +239,71 @@ export default function App() {
     setProgress((prev) => {
       const currentMap = prev.pronunciationRingProgress || {};
       const clamped = Math.max(0, Math.min(100, Math.round(newFillPercent)));
-      if (clamped <= (currentMap[soundId] ?? 0)) return prev;
+      const prevFill = currentMap[soundId] ?? 0;
+      const nextModes = { ...(prev.practicedModes || {}) };
+      let modesChanged = false;
+      if (clamped >= 100) {
+        const list = Array.isArray(nextModes.pronounce) ? nextModes.pronounce : [];
+        if (!list.includes(soundId)) {
+          nextModes.pronounce = [...list, soundId].sort((a, b) => a - b);
+          modesChanged = true;
+        }
+      }
+      if (clamped <= prevFill && !modesChanged) return prev;
       return {
         ...prev,
         pronunciationRingProgress: {
           ...currentMap,
-          [soundId]: clamped,
+          [soundId]: Math.max(prevFill, clamped),
+        },
+        practicedModes: nextModes,
+      };
+    });
+  };
+
+  const handleMarkWordPracticed = (soundId: number, word: string) => {
+    const clean = word.trim().toLowerCase();
+    if (!clean) return;
+    setProgress((prev) => {
+      const current = prev.practicedWords || {};
+      const list = Array.isArray(current[soundId]) ? current[soundId] : [];
+      if (list.includes(clean)) return prev;
+      return {
+        ...prev,
+        lastStudyDate: new Date().toISOString(),
+        practicedWords: {
+          ...current,
+          [soundId]: [...list, clean],
         },
       };
     });
+  };
+
+  const handleMarkModePracticed = (soundId: number, mode: PracticeModeKey) => {
+    setProgress((prev) => {
+      const current = prev.practicedModes || {};
+      const list = Array.isArray(current[mode]) ? current[mode] : [];
+      if (list.includes(soundId)) return prev;
+      return {
+        ...prev,
+        lastStudyDate: new Date().toISOString(),
+        practicedModes: {
+          ...current,
+          [mode]: [...list, soundId].sort((a, b) => a - b),
+        },
+      };
+    });
+  };
+
+  const handleOpenPractice = (
+    day?: number,
+    tab?: PracticeModeKey,
+    soundId?: number,
+  ) => {
+    setPracticeDay(day);
+    setPracticeInitialTab(tab);
+    setPracticeInitialSoundId(soundId);
+    setView('practice');
   };
 
   const handleDailyTestComplete = (record: DailyTestRecord) => {
@@ -265,10 +358,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => {
-                setPracticeDay(undefined);
-                setView('practice');
-              }}
+              onClick={() => handleOpenPractice(undefined, undefined, undefined)}
               className={`hover:text-teal-700 dark:hover:text-teal-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 view === 'practice' ? 'text-teal-700 dark:text-teal-400 font-semibold' : ''
               }`}
@@ -329,10 +419,7 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={() => {
-              setPracticeDay(undefined);
-              setView('practice');
-            }}
+            onClick={() => handleOpenPractice(undefined, undefined, undefined)}
             className={`whitespace-nowrap shrink-0 px-2 py-1 ${
               view === 'practice' ? 'text-teal-700 dark:text-teal-400 font-bold' : 'text-slate-600 dark:text-slate-300'
             }`}
@@ -351,6 +438,19 @@ export default function App() {
         </div>
       </header>
 
+      {/* Subtle Offline Banner (shown ONLY when internet is disconnected) */}
+      {!isOnline && (
+        <div
+          role="status"
+          className="border-b border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/60 px-4 py-2 text-xs text-amber-950 dark:text-amber-100 flex items-center justify-center gap-2 text-center"
+        >
+          <WifiOff className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            ইন্টারনেট সংযোগ নেই — সব ৪৪টি পাঠ, ৮৮০টি শব্দ ও আপনার অগ্রগতি অফলাইনেই কাজ করবে (শুধু "AI গভীর যাচাই"-এর জন্য ইন্টারনেট প্রয়োজন)।
+          </span>
+        </div>
+      )}
+
       {/* Main Content */}
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
         {view === 'dashboard' && (
@@ -361,10 +461,7 @@ export default function App() {
               setActiveDay(day);
               setView('daily-test');
             }}
-            onOpenPractice={(day) => {
-              setPracticeDay(day);
-              setView('practice');
-            }}
+            onOpenPractice={handleOpenPractice}
             onOpenFinalExam={() => setView('final-exam')}
             onChangeStartDate={handleChangeStartDate}
           />
@@ -387,6 +484,7 @@ export default function App() {
               setActiveDay(day);
               setView('daily-test');
             }}
+            onOpenPractice={handleOpenPractice}
             onBackToDashboard={() => setView('dashboard')}
           />
         )}
@@ -394,14 +492,20 @@ export default function App() {
         {view === 'practice' && (
           <PracticeModes
             initialDay={practiceDay}
+            initialTab={practiceInitialTab}
+            initialSoundId={practiceInitialSoundId}
             preferredVoiceName={preferredVoiceName}
             pronunciationBestScores={progress.pronunciationBestScores || {}}
             pronunciationRingProgress={progress.pronunciationRingProgress || {}}
+            practicedWords={progress.practicedWords || {}}
+            practicedModes={progress.practicedModes || {}}
             onVoiceChange={setPreferredVoiceName}
             onRecordMistake={handleRecordMistake}
             onRecordPronunciationAttempt={handleRecordPronunciationAttempt}
             onSavePronunciationScore={handleSavePronunciationScore}
             onUpdatePronunciationRing={handleUpdatePronunciationRing}
+            onMarkWordPracticed={handleMarkWordPracticed}
+            onMarkModePracticed={handleMarkModePracticed}
             onLogPractice={handleLogPractice}
           />
         )}

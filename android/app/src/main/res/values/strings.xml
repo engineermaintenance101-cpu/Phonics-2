@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">PHONICS MASTER</string>
+    <string name="title_activity_main">PHONICS MASTER</string>
+    <string name="package_name">com.phonicsmaster.bengali</string>
+    <string name="custom_url_scheme">com.phonicsmaster.bengali</string>
+</resources>

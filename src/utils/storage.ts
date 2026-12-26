@@ -1,4 +1,11 @@
-import { DailyTestRecord, FinalExamResult, RevisionEntry, UserProgress } from '../types/phonics';
+import {
+  DailyTestRecord,
+  DayPlan,
+  FinalExamResult,
+  PracticeModeKey,
+  RevisionEntry,
+  UserProgress,
+} from '../types/phonics';
 
 const STORAGE_KEY = 'phonics_master_progress_v1';
 
@@ -65,6 +72,122 @@ export function getResumeSoundIdForDay(
   return daySoundIds[daySoundIds.length - 1];
 }
 
+export function toBengaliDigits(value: number | string): string {
+  return String(value).replace(/\d/g, (d) => '০১২৩৪৫৬৭৮৯'[Number(d)]);
+}
+
+export function isModeDoneForSound(
+  progress: UserProgress,
+  mode: PracticeModeKey,
+  soundId: number,
+): boolean {
+  if (mode === 'pronounce' && (progress.pronunciationRingProgress?.[soundId] ?? 0) >= 100) {
+    return true;
+  }
+  const list = progress.practicedModes?.[mode];
+  return Array.isArray(list) && list.includes(soundId);
+}
+
+export interface DayChecklistItem {
+  id: 'lesson' | PracticeModeKey | 'test';
+  labelBn: string;
+  done: boolean;
+  doneCount: number;
+  totalCount: number;
+  remainingIds: number[];
+  actionLabelBn: string;
+}
+
+export function getDayCompletionStatus(
+  progress: UserProgress,
+  dayPlan: DayPlan,
+): {
+  isAllDone: boolean;
+  completedSteps: number;
+  totalSteps: number;
+  percentage: number;
+  items: DayChecklistItem[];
+} {
+  const ids = dayPlan.soundIds;
+  const total = ids.length;
+
+  const lessonRem = ids.filter((id) => !progress.learnedSoundIds.includes(id));
+  const listenRem = ids.filter((id) => !isModeDoneForSound(progress, 'listen', id));
+  const blendRem = ids.filter((id) => !isModeDoneForSound(progress, 'blend', id));
+  const segmentRem = ids.filter((id) => !isModeDoneForSound(progress, 'segment', id));
+  const pronounceRem = ids.filter((id) => !isModeDoneForSound(progress, 'pronounce', id));
+  const testPassed = Boolean(progress.dailyTests[dayPlan.day]?.passed);
+
+  const items: DayChecklistItem[] = [
+    {
+      id: 'lesson',
+      labelBn: 'পাঠ ও ধ্বনি শেখা',
+      done: lessonRem.length === 0,
+      doneCount: total - lessonRem.length,
+      totalCount: total,
+      remainingIds: lessonRem,
+      actionLabelBn: lessonRem.length === 0 ? 'রিভিশন করুন' : 'বাকি পাঠ পড়ুন',
+    },
+    {
+      id: 'listen',
+      labelBn: 'শুনে চেনা অনুশীলন',
+      done: listenRem.length === 0,
+      doneCount: total - listenRem.length,
+      totalCount: total,
+      remainingIds: listenRem,
+      actionLabelBn: listenRem.length === 0 ? 'আবার করুন' : 'অনুশীলন করুন',
+    },
+    {
+      id: 'blend',
+      labelBn: 'শব্দ জোড়া দেওয়া',
+      done: blendRem.length === 0,
+      doneCount: total - blendRem.length,
+      totalCount: total,
+      remainingIds: blendRem,
+      actionLabelBn: blendRem.length === 0 ? 'আবার করুন' : 'অনুশীলন করুন',
+    },
+    {
+      id: 'segment',
+      labelBn: 'ধ্বনি ভাঙা অনুশীলন',
+      done: segmentRem.length === 0,
+      doneCount: total - segmentRem.length,
+      totalCount: total,
+      remainingIds: segmentRem,
+      actionLabelBn: segmentRem.length === 0 ? 'আবার করুন' : 'অনুশীলন করুন',
+    },
+    {
+      id: 'pronounce',
+      labelBn: 'উচ্চারণ বৃত্ত (১০০%)',
+      done: pronounceRem.length === 0,
+      doneCount: total - pronounceRem.length,
+      totalCount: total,
+      remainingIds: pronounceRem,
+      actionLabelBn: pronounceRem.length === 0 ? 'আবার করুন' : 'বৃত্ত ভরাট করুন',
+    },
+    {
+      id: 'test',
+      labelBn: 'দৈনিক পরীক্ষা (৮০%+)',
+      done: testPassed,
+      doneCount: testPassed ? 1 : 0,
+      totalCount: 1,
+      remainingIds: testPassed ? [] : ids,
+      actionLabelBn: testPassed ? 'পুনরায় দিন' : 'পরীক্ষা দিন',
+    },
+  ];
+
+  const completedSteps = items.filter((item) => item.done).length;
+  const totalSteps = items.length;
+  const percentage = Math.round((completedSteps / totalSteps) * 100);
+
+  return {
+    isAllDone: completedSteps === totalSteps,
+    completedSteps,
+    totalSteps,
+    percentage,
+    items,
+  };
+}
+
 export function getDefaultProgress(): UserProgress {
   return {
     unlockedDay: 1,
@@ -80,6 +203,13 @@ export function getDefaultProgress(): UserProgress {
     pronunciationAttempts: 0,
     pronunciationBestScores: {},
     pronunciationRingProgress: {},
+    practicedWords: {},
+    practicedModes: {
+      listen: [],
+      blend: [],
+      segment: [],
+      pronounce: [],
+    },
     theme: 'light',
   };
 }
@@ -122,6 +252,21 @@ export function loadProgress(): UserProgress {
         parsed.pronunciationRingProgress && typeof parsed.pronunciationRingProgress === 'object'
           ? parsed.pronunciationRingProgress
           : {},
+      practicedWords:
+        parsed.practicedWords && typeof parsed.practicedWords === 'object'
+          ? parsed.practicedWords
+          : {},
+      practicedModes:
+        parsed.practicedModes && typeof parsed.practicedModes === 'object'
+          ? {
+              listen: Array.isArray(parsed.practicedModes.listen) ? parsed.practicedModes.listen : [],
+              blend: Array.isArray(parsed.practicedModes.blend) ? parsed.practicedModes.blend : [],
+              segment: Array.isArray(parsed.practicedModes.segment) ? parsed.practicedModes.segment : [],
+              pronounce: Array.isArray(parsed.practicedModes.pronounce)
+                ? parsed.practicedModes.pronounce
+                : [],
+            }
+          : { listen: [], blend: [], segment: [], pronounce: [] },
       theme: parsed.theme === 'dark' ? 'dark' : 'light',
     };
   } catch {

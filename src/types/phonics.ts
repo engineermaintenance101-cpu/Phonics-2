@@ -191,6 +191,12 @@ export interface UserProgress {
   pronunciationBestScores?: Record<number, number>;
   /** Cumulative scan-ring fill percentage (0–100) per phoneme ID (1–44) */
   pronunciationRingProgress?: Record<number, number>;
+  /** Lowercased English words practiced per phoneme ID (1–44) */
+  practicedWords?: Record<number, string[]>;
+  /** Phoneme IDs (1–44) practiced/completed per practice mode */
+  practicedModes?: Partial<Record<PracticeModeKey, number[]>>;
   /** Theme preference */
   theme: 'light' | 'dark';
 }
+
+export type PracticeModeKey = 'listen' | 'blend' | 'segment' | 'pronounce';

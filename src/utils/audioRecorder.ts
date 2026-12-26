@@ -65,11 +65,21 @@ export async function evaluatePronunciationAudio(payload: {
   phonemeTitleBn: string;
   commonMistakeBn: string;
 }): Promise<PronunciationEvaluationResult> {
-  const response = await fetch('/api/evaluate-pronunciation', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  const apiBase = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim().replace(/\/+$/, '') || '';
+  const endpoint = `${apiBase}/api/evaluate-pronunciation`;
+
+  let response: Response;
+  try {
+    response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    throw new Error(
+      'ইন্টারনেট সংযোগ বা সার্ভারের সাথে যোগাযোগ করা যায়নি। লাইভ উচ্চারণ অনুশীলন অফলাইনেই চালু রাখতে পারেন, অথবা সংযোগ ঠিক করে আবার চেষ্টা করুন।',
+    );
+  }
 
   const data = (await response.json().catch(() => ({}))) as Partial<PronunciationEvaluationResult> & {
     error?: string;

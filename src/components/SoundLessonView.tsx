@@ -8,9 +8,15 @@ import {
   Volume2,
 } from 'lucide-react';
 import { DAYS, getPhonemeById, getPhonemesForDay } from '../data/curriculum';
-import { PhonemeLesson, UserProgress } from '../types/phonics';
+import { PhonemeLesson, PracticeModeKey, UserProgress } from '../types/phonics';
 import { speakText } from '../utils/speech';
-import { formatBengaliDate, formatBengaliDateKey, getDateForDay } from '../utils/storage';
+import {
+  formatBengaliDate,
+  formatBengaliDateKey,
+  getDateForDay,
+  getDayCompletionStatus,
+  toBengaliDigits,
+} from '../utils/storage';
 import { AudioControls } from './AudioControls';
 import { MouthDiagram } from './MouthDiagram';
 
@@ -27,6 +33,7 @@ interface SoundLessonViewProps {
   onMarkLearned: (soundId: number) => void;
   onRecordMistake: (soundId: number) => void;
   onStartDailyTest: (day: number) => void;
+  onOpenPractice?: (day?: number, tab?: PracticeModeKey, soundId?: number) => void;
   onBackToDashboard: () => void;
 }
 
@@ -62,6 +69,7 @@ export const SoundLessonView: React.FC<SoundLessonViewProps> = ({
   onMarkLearned,
   onRecordMistake,
   onStartDailyTest,
+  onOpenPractice,
   onBackToDashboard,
 }) => {
   const dayPlan = DAYS.find((d) => d.day === day) || DAYS[0];
@@ -287,41 +295,76 @@ export const SoundLessonView: React.FC<SoundLessonViewProps> = ({
         </div>
 
         {/* Section 4–7: Example Words with Bengali Meaning & Position Highlight */}
-        <div className="space-y-3">
-          <h2 className="text-base font-bold text-slate-900 dark:text-white">
-            ৪. উদাহরণ শব্দ, বাংলা অর্থ ও ধ্বনির অবস্থান ({sound.examples.length}টি শব্দ)
-          </h2>
-          <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
-            {sound.examples.map((ex) => (
-              <div
-                key={ex.word}
-                className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white dark:bg-slate-900 hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
-              >
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-baseline gap-2.5">
-                    <span className="text-2xl font-display font-bold text-slate-900 dark:text-white">
-                      {renderHighlightedWord(ex.word, ex.highlight)}
-                    </span>
-                    <span className="font-ipa text-sm text-slate-500 dark:text-slate-400">
-                      {ex.ipa}
-                    </span>
-                    <span className="text-sm font-medium text-slate-700 dark:text-slate-200">
-                      — {ex.meaningBn}
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    অবস্থান: <strong className="text-slate-700 dark:text-slate-200">{ex.position}</strong> · {ex.positionNoteBn}
-                  </p>
+        {(() => {
+          const practicedSet = new Set(
+            (progress.practicedWords?.[sound.id] || []).map((w) => w.toLowerCase()),
+          );
+          const practicedCount = sound.examples.filter((ex) =>
+            practicedSet.has(ex.word.toLowerCase()),
+          ).length;
+          return (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  ৪. উদাহরণ ও অনুশীলন শব্দ, বাংলা অর্থ ও ধ্বনির অবস্থান
+                </h2>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-semibold tabular-nums">
+                  <span className="text-emerald-700 dark:text-emerald-400">
+                    অনুশীলন হয়েছে: {toBengaliDigits(practicedCount)}/{toBengaliDigits(sound.examples.length)}
+                  </span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    বাকি: {toBengaliDigits(sound.examples.length - practicedCount)}টি
+                  </span>
                 </div>
-                <AudioControls
-                  text={ex.word}
-                  compact
-                  preferredVoiceName={preferredVoiceName}
-                />
               </div>
-            ))}
-          </div>
-        </div>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                {sound.examples.map((ex, idx) => {
+                  const isWordPracticed = practicedSet.has(ex.word.toLowerCase());
+                  return (
+                    <div
+                      key={ex.word}
+                      className={`p-4 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                        isWordPracticed
+                          ? 'border-emerald-400 bg-emerald-50/50 dark:border-emerald-700 dark:bg-emerald-950/30'
+                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-teal-400 dark:hover:border-teal-700'
+                      }`}
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-baseline gap-2">
+                          <span className="text-xs font-bold text-slate-400 dark:text-slate-500 tabular-nums">
+                            {toBengaliDigits(idx + 1)}.
+                          </span>
+                          <span className="text-xl font-display font-bold text-slate-900 dark:text-white">
+                            {renderHighlightedWord(ex.word, ex.highlight)}
+                          </span>
+                          <span className="font-ipa text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+                            {ex.ipa}
+                          </span>
+                          <span className="text-sm font-medium text-slate-700 dark:text-slate-200">
+                            — {ex.meaningBn}
+                          </span>
+                          {isWordPracticed && (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                              <CheckCircle2 className="w-3.5 h-3.5" /> হয়েছে
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          অবস্থান: <strong className="text-slate-700 dark:text-slate-200">{ex.position}</strong> · {ex.positionNoteBn}
+                        </p>
+                      </div>
+                      <AudioControls
+                        text={ex.word}
+                        compact
+                        preferredVoiceName={preferredVoiceName}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Section 8 & 9: Blending and Segmenting Mini-Labs */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -533,6 +576,53 @@ export const SoundLessonView: React.FC<SoundLessonViewProps> = ({
           </div>
         </div>
       </article>
+
+      {/* Compact Day Completion Status Bar */}
+      {(() => {
+        const dayStatus = getDayCompletionStatus(progress, dayPlan);
+        const pendingItems = dayStatus.items.filter((i) => !i.done);
+        return (
+          <div
+            className={`rounded-2xl border p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+              dayStatus.isAllDone
+                ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/25'
+                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
+            }`}
+          >
+            <div className="space-y-1">
+              <p className="text-sm font-bold text-slate-900 dark:text-white">
+                {dayStatus.isAllDone
+                  ? `দারুণ! দিন ${toBengaliDigits(dayPlan.day)}-এর সব ধাপ শেষ হয়েছে ✓`
+                  : `দিন ${toBengaliDigits(dayPlan.day)} শেষ করতে বাকি আছে (${toBengaliDigits(dayStatus.completedSteps)}/${toBengaliDigits(dayStatus.totalSteps)} সম্পন্ন):`}
+              </p>
+              {!dayStatus.isAllDone && (
+                <p className="text-xs text-amber-800 dark:text-amber-300">
+                  {pendingItems.map((i) => i.labelBn).join(' · ')}
+                </p>
+              )}
+            </div>
+            {onOpenPractice && (
+              <div className="flex flex-wrap gap-2 shrink-0">
+                {pendingItems
+                  .filter((i) => i.id !== 'lesson' && i.id !== 'test')
+                  .slice(0, 2)
+                  .map((i) => (
+                    <button
+                      key={i.id}
+                      type="button"
+                      onClick={() =>
+                        onOpenPractice(dayPlan.day, i.id as PracticeModeKey, i.remainingIds[0])
+                      }
+                      className="px-3 py-1.5 rounded-lg border border-teal-600 bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-200 text-xs font-semibold hover:bg-teal-100 cursor-pointer whitespace-nowrap"
+                    >
+                      {i.labelBn} →
+                    </button>
+                  ))}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Bottom Prev / Next Sound & Daily Test Footer */}
       <div className="flex flex-wrap items-center justify-between gap-3">

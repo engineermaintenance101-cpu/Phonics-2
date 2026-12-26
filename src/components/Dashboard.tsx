@@ -4,24 +4,27 @@ import {
   BookOpen,
   Calendar,
   CheckCircle2,
+  Circle,
   ClipboardCheck,
   RotateCcw,
   Target,
 } from 'lucide-react';
 import { DAYS, getPhonemeById } from '../data/curriculum';
-import { UserProgress } from '../types/phonics';
+import { PracticeModeKey, UserProgress } from '../types/phonics';
 import {
   formatBengaliDate,
   formatBengaliDateKey,
   getDateForDay,
+  getDayCompletionStatus,
   getResumeSoundIdForDay,
+  toBengaliDigits,
 } from '../utils/storage';
 
 interface DashboardProps {
   progress: UserProgress;
   onStartDay: (day: number, soundId?: number) => void;
   onStartDailyTest: (day: number) => void;
-  onOpenPractice: (day?: number) => void;
+  onOpenPractice: (day?: number, tab?: PracticeModeKey, soundId?: number) => void;
   onOpenFinalExam: () => void;
   onChangeStartDate: (dateKey: string) => void;
 }
@@ -53,6 +56,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
     ? undefined
     : getResumeSoundIdForDay(progress, activeDayPlan.day, activeDayPlan.soundIds);
   const resumeSound = resumeSoundId ? getPhonemeById(resumeSoundId) : undefined;
+  const activeDayChecklist = activeDayPlan.isRevisionDay
+    ? null
+    : getDayCompletionStatus(progress, activeDayPlan);
 
   return (
     <div className="space-y-8">
@@ -131,6 +137,137 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
         </div>
       </section>
+
+      {/* Today's Day Completion Checklist (shows EXACTLY what is done & what is left!) */}
+      {activeDayChecklist && (
+        <section
+          className={`rounded-2xl border p-5 sm:p-6 space-y-4 ${
+            activeDayChecklist.isAllDone
+              ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/25'
+              : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
+          }`}
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                {activeDayChecklist.isAllDone ? (
+                  <>
+                    <CheckCircle2 className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                    দারুণ! দিন {toBengaliDigits(activeDayPlan.day)}-এর সব পাঠ ও অনুশীলন শেষ হয়েছে
+                  </>
+                ) : (
+                  <>
+                    <Target className="w-5 h-5 text-teal-700 dark:text-teal-400 shrink-0" />
+                    দিন {toBengaliDigits(activeDayPlan.day)} শেষ করতে আর{' '}
+                    <span className="text-amber-700 dark:text-amber-400">
+                      {toBengaliDigits(activeDayChecklist.totalSteps - activeDayChecklist.completedSteps)}টি ধাপ
+                    </span>{' '}
+                    বাকি আছে
+                  </>
+                )}
+              </h2>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                {activeDayChecklist.isAllDone
+                  ? 'আপনি চাইলে নিচের যেকোনো ধাপ আবার রিভিশন করতে পারেন অথবা পরের দিনে যেতে পারেন।'
+                  : 'যেকোনো বাকি থাকা ধাপে ক্লিক করলেই সরাসরি সেখানে চলে যাবে।'}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-3 shrink-0">
+              <div className="w-28 h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    activeDayChecklist.isAllDone
+                      ? 'bg-emerald-600 dark:bg-emerald-400'
+                      : 'bg-teal-700 dark:bg-teal-400'
+                  }`}
+                  style={{ width: `${activeDayChecklist.percentage}%` }}
+                />
+              </div>
+              <span className="text-sm font-bold tabular-nums text-slate-800 dark:text-slate-100">
+                {toBengaliDigits(activeDayChecklist.completedSteps)} / {toBengaliDigits(activeDayChecklist.totalSteps)}
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {activeDayChecklist.items.map((item) => {
+              const missingIpas =
+                item.id === 'test'
+                  ? []
+                  : item.remainingIds
+                      .map((id) => getPhonemeById(id)?.ipa)
+                      .filter((v): v is string => Boolean(v));
+
+              const handleJump = () => {
+                if (item.id === 'lesson') {
+                  onStartDay(activeDayPlan.day, item.remainingIds[0] ?? resumeSoundId);
+                } else if (item.id === 'test') {
+                  onStartDailyTest(activeDayPlan.day);
+                } else {
+                  onOpenPractice(activeDayPlan.day, item.id, item.remainingIds[0]);
+                }
+              };
+
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={handleJump}
+                  className={`text-left rounded-xl border p-4 transition-colors cursor-pointer flex flex-col justify-between gap-2.5 ${
+                    item.done
+                      ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/35 hover:border-emerald-500'
+                      : 'border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 hover:border-teal-500'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2">
+                      {item.done ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+                      ) : (
+                        <Circle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                      )}
+                      <div>
+                        <p className="text-sm font-bold text-slate-900 dark:text-white leading-snug">
+                          {item.labelBn}
+                        </p>
+                        <p
+                          className={`text-xs mt-0.5 tabular-nums ${
+                            item.done
+                              ? 'text-emerald-700 dark:text-emerald-400 font-medium'
+                              : 'text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {item.done
+                            ? `সম্পন্ন (${toBengaliDigits(item.doneCount)}/${toBengaliDigits(item.totalCount)})`
+                            : `বাকি আছে · ${toBengaliDigits(item.doneCount)}/${toBengaliDigits(item.totalCount)} সম্পন্ন`}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {!item.done && missingIpas.length > 0 && (
+                    <p className="text-[11px] text-amber-800 dark:text-amber-300 font-ipa">
+                      বাকি ধ্বনি: {missingIpas.join(', ')}
+                    </p>
+                  )}
+
+                  <span
+                    className={`inline-flex items-center gap-1 text-xs font-semibold ${
+                      item.done
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-teal-700 dark:text-teal-400'
+                    }`}
+                  >
+                    {item.actionLabelBn}
+                    <ArrowRight className="w-3 h-3" />
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Day & Date Selector Strip */}
       <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
@@ -326,6 +463,26 @@ export const Dashboard: React.FC<DashboardProps> = ({
                       সর্বশেষ শেখা: {formatBengaliDate(lastLearnedIso)}
                     </p>
                   )}
+
+                  {!dayPlan.isRevisionDay && (() => {
+                    const dayCheck = getDayCompletionStatus(progress, dayPlan);
+                    const practiceStepsDone = dayCheck.items
+                      .filter((i) => i.id !== 'lesson' && i.id !== 'test' && i.done)
+                      .length;
+                    return (
+                      <p
+                        className={`text-xs font-medium tabular-nums ${
+                          dayCheck.isAllDone
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {dayCheck.isAllDone
+                          ? 'এই দিনের সব পাঠ, অনুশীলন ও পরীক্ষা সম্পন্ন ✓'
+                          : `অনুশীলন মোড: ${toBengaliDigits(practiceStepsDone)}/৪ সম্পন্ন · মোট ধাপ: ${toBengaliDigits(dayCheck.completedSteps)}/${toBengaliDigits(dayCheck.totalSteps)}`}
+                      </p>
+                    );
+                  })()}
 
                   <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                     <div

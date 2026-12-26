@@ -1,13 +1,36 @@
-import { DayPlan, PhonemeLesson, TestQuestion } from '../types/phonics';
+import { DayPlan, ExampleWord, PhonemeLesson, TestQuestion } from '../types/phonics';
 import { PHONEMES_PART_1 } from './phonemesPart1';
 import { PHONEMES_PART_2 } from './phonemesPart2';
 import { PHONEMES_PART_3 } from './phonemesPart3';
+import { EXTRA_PRACTICE_WORDS_PART_1 } from './extraPracticeWords1';
+import { EXTRA_PRACTICE_WORDS_PART_2 } from './extraPracticeWords2';
+
+const EXTRA_PRACTICE_WORDS: Record<number, ExampleWord[]> = {
+  ...EXTRA_PRACTICE_WORDS_PART_1,
+  ...EXTRA_PRACTICE_WORDS_PART_2,
+};
+
+function mergeExamples(base: ExampleWord[], extra: ExampleWord[] = []): ExampleWord[] {
+  const seen = new Set<string>();
+  const merged: ExampleWord[] = [];
+  for (const item of [...base, ...extra]) {
+    const key = item.word.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(item);
+    }
+  }
+  return merged;
+}
 
 export const ALL_PHONEMES: PhonemeLesson[] = [
   ...PHONEMES_PART_1,
   ...PHONEMES_PART_2,
   ...PHONEMES_PART_3,
-];
+].map((lesson) => ({
+  ...lesson,
+  examples: mergeExamples(lesson.examples, EXTRA_PRACTICE_WORDS[lesson.id]),
+}));
 
 export const DAYS: DayPlan[] = [
   {
