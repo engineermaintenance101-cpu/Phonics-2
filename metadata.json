@@ -1,0 +1,6 @@
+{
+  "name": "PHONICS MASTER – 44 SOUNDS IN 10 DAYS",
+  "description": "বাঙালি নতুন শিক্ষার্থীদের জন্য ১০ দিনে ৪৪টি ব্রিটিশ ইংরেজি ধ্বনি (IPA ও বাংলা ব্যাখ্যাসহ) শেখার ইন্টারেক্টিভ ফনিক্স ওয়েব অ্যাপ।",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
