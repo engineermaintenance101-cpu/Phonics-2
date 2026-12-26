@@ -1,15 +1,68 @@
+import { Capacitor, registerPlugin } from '@capacitor/core';
+
+interface NativeTtsVoice {
+  name: string;
+  lang: string;
+  localService?: boolean;
+}
+
+interface NativeTtsSpeakResult {
+  spoken: boolean;
+  interrupted?: boolean;
+}
+
+interface PhonicsTtsPlugin {
+  isSupported(): Promise<{ supported: boolean; ready: boolean }>;
+  getVoices(): Promise<{ voices: NativeTtsVoice[] }>;
+  speak(options: {
+    text: string;
+    rate?: number;
+    voiceName?: string;
+  }): Promise<NativeTtsSpeakResult>;
+  stop(): Promise<void>;
+}
+
+const PhonicsTts = registerPlugin<PhonicsTtsPlugin>('PhonicsTts');
+
 export interface VoiceOption {
   name: string;
   lang: string;
-  voice: SpeechSynthesisVoice;
+  voice?: SpeechSynthesisVoice;
+  localService?: boolean;
 }
 
-export function isSpeechSynthesisSupported(): boolean {
+let activeSessionId = 0;
+let repeatTimer: ReturnType<typeof setTimeout> | null = null;
+let cachedNativeVoices: VoiceOption[] = [];
+
+function clearRepeatTimer(): void {
+  if (repeatTimer !== null) {
+    clearTimeout(repeatTimer);
+    repeatTimer = null;
+  }
+}
+
+export function isNativeTtsPlatform(): boolean {
+  try {
+    return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+  } catch {
+    return false;
+  }
+}
+
+export function isBrowserSpeechSynthesisSupported(): boolean {
   return typeof window !== 'undefined' && 'speechSynthesis' in window;
 }
 
+export function isSpeechSynthesisSupported(): boolean {
+  return isNativeTtsPlatform() || isBrowserSpeechSynthesisSupported();
+}
+
 export function getEnglishVoices(): VoiceOption[] {
-  if (!isSpeechSynthesisSupported()) return [];
+  if (isNativeTtsPlatform()) {
+    return cachedNativeVoices;
+  }
+  if (!isBrowserSpeechSynthesisSupported()) return [];
   const voices = window.speechSynthesis.getVoices();
   const english = voices.filter((v) => v.lang.toLowerCase().startsWith('en'));
   // Sort so British English (en-GB) voices come first
@@ -19,20 +72,84 @@ export function getEnglishVoices(): VoiceOption[] {
     if (aIsGB !== bIsGB) return aIsGB - bIsGB;
     return a.name.localeCompare(b.name);
   });
-  return english.map((voice) => ({ name: voice.name, lang: voice.lang, voice }));
+  return english.map((voice) => ({
+    name: voice.name,
+    lang: voice.lang,
+    voice,
+    localService: voice.localService,
+  }));
+}
+
+export async function loadEnglishVoices(): Promise<VoiceOption[]> {
+  if (isNativeTtsPlatform()) {
+    try {
+      const res = await PhonicsTts.getVoices();
+      const raw = Array.isArray(res?.voices) ? res.voices : [];
+      cachedNativeVoices = raw
+        .filter((v) => v && v.name && v.lang)
+        .map((v) => ({
+          name: v.name,
+          lang: v.lang,
+          localService: v.localService,
+        }));
+      return cachedNativeVoices;
+    } catch {
+      return cachedNativeVoices;
+    }
+  }
+  return getEnglishVoices();
+}
+
+export function subscribeVoicesChanged(onChange: (voices: VoiceOption[]) => void): () => void {
+  let cancelled = false;
+
+  if (isNativeTtsPlatform()) {
+    void loadEnglishVoices().then((voices) => {
+      if (!cancelled) onChange(voices);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }
+
+  if (!isBrowserSpeechSynthesisSupported()) {
+    return () => {
+      cancelled = true;
+    };
+  }
+
+  const refresh = () => {
+    if (!cancelled) onChange(getEnglishVoices());
+  };
+  refresh();
+  window.speechSynthesis.addEventListener?.('voiceschanged', refresh);
+  return () => {
+    cancelled = true;
+    window.speechSynthesis.removeEventListener?.('voiceschanged', refresh);
+  };
 }
 
 export function pickPreferredVoice(preferredName?: string): SpeechSynthesisVoice | null {
   const english = getEnglishVoices();
   if (preferredName) {
     const matched = english.find((v) => v.name === preferredName);
-    if (matched) return matched.voice;
+    if (matched?.voice) return matched.voice;
   }
   return english[0]?.voice ?? null;
 }
 
 export function stopSpeaking(): void {
-  if (isSpeechSynthesisSupported()) {
+  activeSessionId += 1;
+  clearRepeatTimer();
+
+  if (isNativeTtsPlatform()) {
+    void PhonicsTts.stop().catch(() => {
+      // Ignore stop error if TTS service is shutting down
+    });
+    return;
+  }
+
+  if (isBrowserSpeechSynthesisSupported()) {
     window.speechSynthesis.cancel();
   }
 }
@@ -43,6 +160,7 @@ export interface SpeakOptions {
   voiceName?: string;
   onStart?: () => void;
   onEnd?: () => void;
+  onError?: () => void;
 }
 
 export function speakText(text: string, options: SpeakOptions = {}): void {
@@ -51,13 +169,56 @@ export function speakText(text: string, options: SpeakOptions = {}): void {
     return;
   }
 
-  const { rate = 0.95, repeat = 1, voiceName, onStart, onEnd } = options;
-  window.speechSynthesis.cancel();
+  const { rate = 0.95, repeat = 1, voiceName, onStart, onEnd, onError } = options;
+  activeSessionId += 1;
+  const sessionId = activeSessionId;
+  clearRepeatTimer();
 
+  const totalRepeats = Math.max(1, repeat);
+
+  if (isNativeTtsPlatform()) {
+    let remaining = totalRepeats;
+    const playNativeOnce = async () => {
+      if (sessionId !== activeSessionId) return;
+      if (remaining === totalRepeats) onStart?.();
+
+      try {
+        const result = await PhonicsTts.speak({
+          text,
+          rate,
+          voiceName,
+        });
+        if (sessionId !== activeSessionId) return;
+        if (result?.interrupted) {
+          onEnd?.();
+          return;
+        }
+        remaining -= 1;
+        if (remaining > 0) {
+          repeatTimer = setTimeout(() => {
+            void playNativeOnce();
+          }, 350);
+        } else {
+          onEnd?.();
+        }
+      } catch {
+        if (sessionId === activeSessionId) {
+          onError?.();
+          onEnd?.();
+        }
+      }
+    };
+
+    void playNativeOnce();
+    return;
+  }
+
+  window.speechSynthesis.cancel();
   const voice = pickPreferredVoice(voiceName);
-  let remaining = Math.max(1, repeat);
+  let remaining = totalRepeats;
 
   const playOnce = () => {
+    if (sessionId !== activeSessionId) return;
     const utter = new SpeechSynthesisUtterance(text);
     utter.lang = voice?.lang || 'en-GB';
     if (voice) utter.voice = voice;
@@ -65,18 +226,22 @@ export function speakText(text: string, options: SpeakOptions = {}): void {
     utter.pitch = 1.0;
 
     utter.onstart = () => {
-      if (remaining === repeat) onStart?.();
+      if (sessionId === activeSessionId && remaining === totalRepeats) onStart?.();
     };
     utter.onend = () => {
+      if (sessionId !== activeSessionId) return;
       remaining -= 1;
       if (remaining > 0) {
-        setTimeout(playOnce, 350);
+        repeatTimer = setTimeout(playOnce, 350);
       } else {
         onEnd?.();
       }
     };
     utter.onerror = () => {
-      onEnd?.();
+      if (sessionId === activeSessionId) {
+        onError?.();
+        onEnd?.();
+      }
     };
 
     window.speechSynthesis.speak(utter);

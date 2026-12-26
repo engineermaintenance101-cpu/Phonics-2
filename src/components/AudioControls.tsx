@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { Volume2, Repeat, Turtle, Square } from 'lucide-react';
 import {
-  getEnglishVoices,
+  isNativeTtsPlatform,
   isSpeechSynthesisSupported,
   speakText,
   stopSpeaking,
+  subscribeVoicesChanged,
   VoiceOption,
 } from '../utils/speech';
 
@@ -26,31 +27,31 @@ export const AudioControls: React.FC<AudioControlsProps> = ({
   const [supported] = useState(() => isSpeechSynthesisSupported());
   const [voices, setVoices] = useState<VoiceOption[]>([]);
   const [playingMode, setPlayingMode] = useState<'normal' | 'slow' | 'repeat' | null>(null);
+  const [ttsError, setTtsError] = useState(false);
 
   useEffect(() => {
     if (!supported) return;
-    const refresh = () => setVoices(getEnglishVoices());
-    refresh();
-    window.speechSynthesis.addEventListener?.('voiceschanged', refresh);
-    return () => {
-      window.speechSynthesis.removeEventListener?.('voiceschanged', refresh);
-    };
+    return subscribeVoicesChanged(setVoices);
   }, [supported]);
 
   if (!supported) {
     return (
       <div className="text-xs text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl px-3 py-2">
-        আপনার ব্রাউজারে অডিও উচ্চারণ (Text-to-Speech) সমর্থিত নয়। অনুগ্রহ করে Chrome বা Edge ব্যবহার করুন।
+        {isNativeTtsPlatform()
+          ? 'ফোনের Settings → Accessibility / Language → Text-to-Speech থেকে Google Speech Services চালু করুন।'
+          : 'আপনার ব্রাউজারে অডিও উচ্চারণ (Text-to-Speech) সমর্থিত নয়। অনুগ্রহ করে Chrome বা Edge ব্যবহার করুন।'}
       </div>
     );
   }
 
   const handlePlay = (mode: 'normal' | 'slow' | 'repeat') => {
+    setTtsError(false);
     setPlayingMode(mode);
     speakText(text, {
       rate: mode === 'slow' ? 0.58 : 0.92,
       repeat: mode === 'repeat' ? 3 : 1,
       voiceName: preferredVoiceName,
+      onError: () => setTtsError(true),
       onEnd: () => setPlayingMode(null),
     });
   };
@@ -157,6 +158,13 @@ export const AudioControls: React.FC<AudioControlsProps> = ({
             ))}
           </select>
         </div>
+      )}
+      {ttsError && (
+        <p className="text-xs text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg px-2.5 py-1.5">
+          {isNativeTtsPlatform()
+            ? 'অডিও চালু হয়নি। ফোনের Settings → Text-to-Speech থেকে Speech Services by Google চালু করে English (UK) ভয়েস ডাউনলোড করুন।'
+            : 'অডিও চালু করতে সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।'}
+        </p>
       )}
     </div>
   );

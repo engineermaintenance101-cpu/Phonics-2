@@ -1,1 +1,0 @@
-import{t}from"./index-BT35VpFR.js";var e=class extends t{async show(t){}async hide(t){}};export{e as SplashScreenWeb};
